@@ -6,6 +6,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .performance import DEFAULT_BENCHMARK, quote_currency
+
 LIVE_BASE_URL = "https://live.trading212.com"
 DEMO_BASE_URL = "https://demo.trading212.com"
 ALLOWED_BASE_URLS = frozenset({LIVE_BASE_URL, DEMO_BASE_URL})
@@ -29,6 +31,8 @@ class Settings:
         ledger_db: The SQLite ledger file.
         apps_dir: Folder holding the droids' app directories side by side.
         history_page_seconds: Pause between order history pages (Trading212 allows 6 a minute).
+        benchmark: Yahoo symbol of the shadow benchmark fund.
+        price_db: t2-core's price cache; share it with the other droids on the host.
     """
 
     api_key: str = field(repr=False)
@@ -37,6 +41,8 @@ class Settings:
     ledger_db: Path = Path("var/ledger.db")
     apps_dir: Path = Path("..")
     history_page_seconds: float = 11.0
+    benchmark: str = DEFAULT_BENCHMARK
+    price_db: Path = Path("var/prices.db")
 
     def runs_dir(self, droid: str) -> Path:
         """Where ``droid`` writes its run reports."""
@@ -67,6 +73,10 @@ def load_settings(env: Mapping[str, str], *, need_key: bool = True) -> Settings:
     except ValueError as exc:
         raise ConfigError("T2R2_HISTORY_PAGE_SECONDS must be a number") from exc
 
+    benchmark = (env.get("T2R2_BENCHMARK") or DEFAULT_BENCHMARK).strip()
+    if quote_currency(benchmark) is None:
+        raise ConfigError(f"T2R2_BENCHMARK {benchmark!r} has an exchange suffix t2-r2 can't price")
+
     return Settings(
         api_key=env.get("T212_API_KEY", ""),
         api_secret=env.get("T212_API_SECRET", ""),
@@ -74,4 +84,6 @@ def load_settings(env: Mapping[str, str], *, need_key: bool = True) -> Settings:
         ledger_db=Path(env.get("T2R2_LEDGER_DB") or "var/ledger.db"),
         apps_dir=Path(env.get("T2R2_APPS_DIR") or ".."),
         history_page_seconds=max(0.0, page_seconds),
+        benchmark=benchmark,
+        price_db=Path(env.get("T2_PRICE_DB") or "var/prices.db"),
     )

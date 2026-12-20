@@ -26,7 +26,7 @@ jobs:
 
       - name: Audit locked dependencies
         run: |
-          uv export --frozen --no-emit-project --no-hashes \
+          uv export --frozen --no-emit-project --no-emit-package t2core --no-hashes \
             --format requirements-txt -o "$RUNNER_TEMP/requirements.txt" >/dev/null
           uv run --frozen --no-sync pip-audit --strict --disable-pip --no-deps \
             -r "$RUNNER_TEMP/requirements.txt"

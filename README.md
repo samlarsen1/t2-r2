@@ -1,8 +1,9 @@
 # T2-R2 — Trade Ledger
 
 Records every order and fill in the Trading212 account in one local SQLite file, and who placed
-each one: `t2-d2`, `t2-k2`, the operator, or an automatic investment such as a pie. It's the
-record that performance measurement builds on.
+each one: `t2-d2`, `t2-k2`, the operator, or an automatic investment such as a pie. Then it
+measures every fill against a shadow benchmark, so the droids, the operator's own trades and a
+broad index fund can be compared.
 
 Read-only: its Trading212 client can only send GET requests.
 
@@ -18,7 +19,7 @@ same GitHub owner as this one.
 | `t2-k2` | harvests gains from overbought holdings; places sell orders |
 | `t2-bb8` | harvests the Trading212 instrument list; metadata only |
 | `t2-3po` | advisory council; reviews theses, strategy and configuration; read-only |
-| **t2-r2** (this repo) | trade ledger; records orders, fills and who placed them; read-only |
+| **t2-r2** (this repo) | trade ledger; records orders, fills and who placed them, and measures them; read-only |
 | `t2-hq` | hub: plan, architecture, and the orchestrator and Telegram interface |
 | `t2-core` | shared library: the price store |
 
@@ -33,7 +34,10 @@ continues if the ledger is down. It runs on its own timer.
 t2-d2 / t2-k2 run reports ──┐
   (order ids they placed)   ├──► t2r2 ingest ──► var/ledger.db ──► t2r2 export (CSV)
 Trading212 order history ───┘                     source of truth
-  (GET, read-only key)
+  (GET, read-only key)                                 │
+                                                       ▼
+Yahoo prices (t2-core price store) ───────────► t2r2 performance
+                                                lot_performance, source_performance
 ```
 
 1. **Run reports.** Reads every report in `<apps>/t2-d2/var/runs` and `<apps>/t2-k2/var/runs`
@@ -60,6 +64,8 @@ Every write is an upsert by Trading212 order id or run id, so re-running, or rep
 history with `--full`, never duplicates anything. The raw history item is kept with each order,
 so fields can be re-parsed later without fetching again.
 
+4. **Performance.** `t2r2 performance` measures every filled order as its own lot (see below).
+
 ### Tables
 
 | Table | Holds |
@@ -67,6 +73,41 @@ so fields can be re-parsed later without fetching again.
 | `orders` | every order: ticker, side, type, status, origin, quantities, limit and fill price, fill value and taxes in the account currency, times, `source`, `source_inferred`, `run_id` |
 | `runs` | one row per trading-droid run report |
 | `run_orders` | the orders each run report names, with strategy and reason |
+| `lot_performance` | one row per filled order: source, mode, cost, value now, and the return, benchmark return and excess return to date and at 5, 20, 60 and 250 trading days |
+| `source_performance` | one row per source and side (and per droid mode): amount, value now, return vs benchmark, hit rate, money-weighted return (XIRR), average excess return per horizon |
+
+---
+
+## Performance
+
+`t2r2 performance` compares three things: the droids' trades (`t2-d2`, `t2-k2`), your own
+(`manual`, plus `automatic` for pies), and a **shadow benchmark**: the same money put into a broad
+index fund (`T2R2_BENCHMARK`, `VWRP.L` by default) on the same day.
+
+- **Buys** are measured from the close on the fill day, in GBP: dividend-adjusted, with the
+  currency move for non-GBP stocks, and the order's fees and stamp duty counted as a cost. The
+  excess return is the lot's return minus the benchmark's over the same days.
+- **Sells** are measured the other way: what the shares sold did afterwards. A negative figure
+  means selling avoided a loss.
+- **Per source**, the buy summary adds up the lots "as if held": value now against the
+  benchmark's value now, the share of lots that beat it (hit rate), and the money-weighted
+  return (XIRR) of the same cash flows in each, once the oldest lot is 30 days old.
+
+It downloads prices through `t2-core`'s price store (`T2_PRICE_DB`) and never calls Trading212.
+A ticker Yahoo can't price is listed in the run report and left out; a benchmark it can't price
+fails the run. Both tables are rebuilt in full on every run.
+
+```bash
+uv run t2r2 performance
+sqlite3 var/ledger.db "SELECT source, side, lots, ROUND(return_to_date, 4),
+                       ROUND(bench_return_to_date, 4), ROUND(hit_rate, 2)
+                       FROM source_performance WHERE grouping = 'source'"
+```
+
+**Simplifications:** the entry is the fill day's close, not the fill price; a sold lot still
+counts "as if held" in the buy summary, which compares decisions rather than realised profit;
+a stock's currency is inferred from its exchange suffix (`.L` GBP, none USD, `.AS` EUR and so on);
+an order whose fill value isn't in GBP is left out.
 
 ```bash
 sqlite3 var/ledger.db "SELECT source, COUNT(*), ROUND(SUM(fill_value), 2) FROM orders
@@ -96,7 +137,8 @@ cp .env.example .env          # then fill in the key
 uv run t2r2 ingest --no-t212  # run reports only, no Trading212 call
 uv run t2r2 ingest            # run reports + order history (the first run reads all of it)
 uv run t2r2 sources           # orders per source
-uv run t2r2 export exports/   # orders.csv, runs.csv, run_orders.csv (no raw payloads)
+uv run t2r2 performance       # every fill vs the shadow benchmark (downloads prices)
+uv run t2r2 export exports/   # every table as CSV, performance included (no raw payloads)
 ```
 
 ### Run reports, exit codes and locks
@@ -111,7 +153,7 @@ T2-R2 follows the T2 droid contract (t2-hq `CONTRACT.md`) for `ingest`:
 ### Schedule
 
 `deploy/systemd/` has a daily timer at 23:15 Europe/London, after the US close, with
-`Persistent=true`. Deploy it with t2-hq's `bin/t2-deploy deploy t2-r2`.
+`Persistent=true`. It runs `ingest`, then `performance`. Deploy it with t2-hq's `bin/t2-deploy deploy t2-r2`.
 
 ### Environment variables
 
@@ -122,6 +164,8 @@ T2-R2 follows the T2 droid contract (t2-hq `CONTRACT.md`) for `ingest`:
 | `T2R2_LEDGER_DB` | Optional. The ledger file (default `var/ledger.db`) |
 | `T2R2_APPS_DIR` | Optional. Folder holding the droids' app directories (default `..`) |
 | `T2R2_HISTORY_PAGE_SECONDS` | Optional. Pause between history pages (default 11) |
+| `T2R2_BENCHMARK` | Optional. Yahoo symbol of the shadow benchmark (default `VWRP.L`) |
+| `T2_PRICE_DB` | Optional. `t2-core`'s price cache (default `var/prices.db`); share it between droids |
 | `T2_RUNS_DIR`, `T2_LOCK_DIR`, `T2_T212_LOCK_TIMEOUT` | Droid contract settings |
 | `LOG_LEVEL` | Default `INFO` |
 
@@ -135,7 +179,7 @@ T2-R2 follows the T2 droid contract (t2-hq `CONTRACT.md`) for `ingest`:
 ## Planned
 
 - Google Sheets sink (optional, one-way, append-only) with a `sync_state` table.
-- Per-lot performance against a shadow benchmark, using `t2-core`'s price store.
+- Realised profit per source, matching sells to buys first in, first out.
 
 ## License
 

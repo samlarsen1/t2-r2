@@ -25,6 +25,7 @@ directory (`$T2_APPS`).
 .venv/bin/pre-commit run --all-files     # detect-secrets, ruff, bandit, semgrep, pip-audit, mypy --strict, pytest
 uv sync                                  # install/update deps (uv.lock)
 uv run t2r2 ingest [--full] [--no-t212]  # always writes a run report (var/runs)
+uv run t2r2 performance                 # per-lot returns vs the shadow benchmark (Yahoo, no Trading212)
 uv run t2r2 export DIR | sources
 ```
 
@@ -44,6 +45,9 @@ uv run t2r2 export DIR | sources
   the short error body.
 - **Never create, read, edit, copy or link `.env` files.** Only write `.env.example` with placeholders.
 - **Keep the documents generic.** No personal names, machine names or home-directory paths.
-- Tests mock Trading212 with `httpx.MockTransport` and never touch the network.
+- Tests mock Trading212 with `httpx.MockTransport` and prices with a fake `Prices`; they never
+  touch the network.
+- **Prices come from `t2-core`'s price store**, pinned by git tag (or commit until it has one).
+  Performance is derived: `lot_performance` and `source_performance` are rebuilt in full each run.
 - Git: commit only on `feature/<name>`, `bug/<name>`, `task/<name>` or `hotfix/<name>` branches;
   never directly on `main`.

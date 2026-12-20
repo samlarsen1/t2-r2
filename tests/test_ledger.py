@@ -98,7 +98,8 @@ def test_export_leaves_out_raw_payloads(tmp_path: Path) -> None:
     ingest_history(ledger, Pages([item(1)]), IngestResult())
     ledger.attribute()
     paths = ledger.export_csv(tmp_path / "out")
-    assert [p.name for p in paths] == ["orders.csv", "runs.csv", "run_orders.csv"]
+    assert [p.name for p in paths] == ["orders.csv", "runs.csv", "run_orders.csv",
+                                       "lot_performance.csv", "source_performance.csv"]
     with paths[0].open() as handle:
         rows = list(csv.DictReader(handle))
     assert "raw" not in rows[0] and rows[0]["source"] == "t2-d2"
