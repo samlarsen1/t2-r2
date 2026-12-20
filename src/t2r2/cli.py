@@ -80,18 +80,25 @@ def _price_store(settings: Settings) -> Any:
 
 def _print_summary(result: PerformanceResult) -> None:
     def pct(value: Any) -> str:
-        return f"{value:+7.1%}" if isinstance(value, float) else "      -"
+        return f"{value:+.1%}" if isinstance(value, float) else "-"
 
-    print(f"Benchmark: {result.benchmark}")
-    print(f"{'source':<10}{'side':<6}{'lots':>5}{'amount £':>11}{'return':>9}{'bench':>9}"
-          f"{'excess':>9}{'hit':>7}{'xirr':>9}{'bench':>9}")
+    print(f"Benchmark: {result.benchmark}. Buys: value now vs the same money in the benchmark."
+          " Sells: excess return of the shares sold over the next 60 trading days"
+          " (negative = selling helped).")
+    header = ("source", "side", "lots", "amount £", "return", "bench", "excess", "hit",
+              "xirr", "bench", "60d exc")
+    widths = (10, 5, 5, 10, 8, 8, 8, 8, 8, 8, 9)
+    print("".join(h.ljust(w) if i < 2 else h.rjust(w)
+                  for i, (h, w) in enumerate(zip(header, widths, strict=True))))
     for row in result.summary:
         if row["grouping"] != "source":
             continue
-        print(f"{row['source']:<10}{row['side']:<6}{row['lots']:>5}{row['amount_gbp']:>11,.0f}"
-              f"{pct(row.get('return_to_date')):>9}{pct(row.get('bench_return_to_date')):>9}"
-              f"{pct(row.get('excess_to_date')):>9}{pct(row.get('hit_rate')):>7}"
-              f"{pct(row.get('xirr')):>9}{pct(row.get('bench_xirr')):>9}")
+        cells = (row["source"], row["side"], str(row["lots"]), f"{row['amount_gbp']:,.0f}",
+                 pct(row.get("return_to_date")), pct(row.get("bench_return_to_date")),
+                 pct(row.get("excess_to_date")), pct(row.get("hit_rate")), pct(row.get("xirr")),
+                 pct(row.get("bench_xirr")), pct(row.get("avg_excess_60d")))
+        print("".join(c.ljust(w) if i < 2 else c.rjust(w)
+                      for i, (c, w) in enumerate(zip(cells, widths, strict=True))))
     if result.unpriced:
         print(f"Unpriced: {', '.join(sorted(result.unpriced))}")
 

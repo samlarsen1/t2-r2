@@ -25,15 +25,15 @@ def write_report(apps: Path, droid: str, name: str, result: dict[str, Any],
     (runs / name).write_text(json.dumps(report))
 
 
-def item(order_id: int, ticker: str = "RIOl_EQ", side: str = "BUY", origin: str = "API",
-         status: str = "FILLED") -> dict[str, Any]:
+def item(order_id: int, ticker: str = "RIOl_EQ", side: str = "BUY", origin: str | None = "API",
+         status: str = "FILLED", fill_type: str = "TRADE") -> dict[str, Any]:
     """A history item in Trading212's order + fill shape."""
     return {
         "order": {"id": order_id, "ticker": ticker, "side": side, "type": "LIMIT",
                   "status": status, "initiatedFrom": origin, "quantity": 2.5,
                   "filledQuantity": 2.5, "limitPrice": 48.1,
                   "createdAt": "2026-11-19T08:30:05Z"},
-        "fill": {"id": order_id * 10, "price": 48.0, "quantity": 2.5,
+        "fill": {"id": order_id * 10, "price": 48.0, "quantity": 2.5, "type": fill_type,
                  "filledAt": "2026-11-19T09:01:00Z",
                  "walletImpact": {"currency": "GBP", "netValue": 120.6, "fxRate": 1.0,
                                   "taxes": [{"name": "STAMP_DUTY", "quantity": 0.6}]}},

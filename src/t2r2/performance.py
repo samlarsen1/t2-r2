@@ -36,8 +36,9 @@ logger = logging.getLogger(__name__)
 
 HORIZONS = (5, 20, 60, 250)
 DEFAULT_BENCHMARK = "VWRP.L"  # Vanguard FTSE All-World, accumulating, in GBP
-# Money-weighted returns over a shorter window annualise to meaningless figures
-MIN_XIRR_DAYS = 30
+# Annualising a few weeks or months of returns gives meaningless figures (a 10% gain in a month
+# is over 200% a year), so XIRR is reported only once the oldest lot is a year old
+MIN_XIRR_DAYS = 365
 # Days of prices fetched before the first lot, so a fill on a non-trading day finds a close
 LOOKBACK_DAYS = 10
 

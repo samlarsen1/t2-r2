@@ -14,11 +14,11 @@ from contextlib import closing, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
-from .history import AUTOMATIC_ORIGINS, OrderRow
+from .history import AUTOMATIC_ORIGINS, TRADE_FILL_TYPE, OrderRow
 from .performance import HORIZONS, FilledOrder, PerformanceResult
 from .runs import RunOrder, RunRow
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 _TEXT = "TEXT"
 _LOT_TYPES = {"source": _TEXT, "side": _TEXT, "ticker": _TEXT, "symbol": _TEXT,
@@ -79,7 +79,9 @@ CREATE TABLE IF NOT EXISTS orders (
     currency        TEXT,
     created_at      TEXT,
     filled_at       TEXT,
-    -- t2-d2 | t2-k2 | manual | automatic | unknown
+    -- TRADE, or STOCK_SPLIT, FOP (shares transferred in) and so on; NULL in the older flat shape
+    fill_type       TEXT,
+    -- t2-d2 | t2-k2 | manual | automatic | non-trade | unknown
     source          TEXT NOT NULL DEFAULT 'unknown',
     -- 1 when the source was guessed from the side, with no run report naming the order
     source_inferred INTEGER NOT NULL DEFAULT 0,
@@ -113,6 +115,7 @@ SCHEMA = SCHEMA.replace(
 ATTRIBUTE = f"""
 UPDATE orders SET
     source = CASE
+        WHEN COALESCE(fill_type, '{TRADE_FILL_TYPE}') <> '{TRADE_FILL_TYPE}' THEN 'non-trade'
         WHEN origin = 'API'
             AND EXISTS (SELECT 1 FROM run_orders r WHERE r.order_id = orders.order_id)
             THEN (SELECT droid FROM run_orders r WHERE r.order_id = orders.order_id)
@@ -135,6 +138,16 @@ UPDATE orders SET
 EXPORT_TABLES = ("orders", "runs", "run_orders", "lot_performance", "source_performance")
 
 
+def _migrate(conn: sqlite3.Connection) -> None:
+    """Bring a ledger from an older schema up to date. Safe to run on every connection."""
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(orders)")}
+    if "fill_type" not in columns:
+        conn.execute("ALTER TABLE orders ADD COLUMN fill_type TEXT")
+        # The raw item is kept with every order, so older rows can be re-parsed in place
+        conn.execute("UPDATE orders SET fill_type = json_extract(raw, '$.fill.type')")
+        conn.commit()
+
+
 class Ledger:
     """The ledger file. Opens a connection per call, so it is safe to share between processes."""
 
@@ -149,6 +162,7 @@ class Ledger:
             conn.execute("PRAGMA journal_mode=WAL")
             conn.execute("PRAGMA foreign_keys=ON")
             conn.executescript(SCHEMA)
+            _migrate(conn)
             conn.execute(
                 "INSERT OR REPLACE INTO meta VALUES ('schema_version', ?)", (str(SCHEMA_VERSION),)
             )
@@ -204,8 +218,8 @@ class Ledger:
                     """
                     INSERT INTO orders (order_id, ticker, side, type, status, origin, quantity,
                         filled_quantity, limit_price, fill_price, fill_value, fx_rate, taxes,
-                        currency, created_at, filled_at, raw, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        currency, created_at, filled_at, fill_type, raw, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(order_id) DO UPDATE SET
                         ticker = excluded.ticker, side = excluded.side, type = excluded.type,
                         status = excluded.status, origin = excluded.origin,
@@ -214,11 +228,12 @@ class Ledger:
                         fill_value = excluded.fill_value, fx_rate = excluded.fx_rate,
                         taxes = excluded.taxes, currency = excluded.currency,
                         created_at = excluded.created_at, filled_at = excluded.filled_at,
-                        raw = excluded.raw, updated_at = excluded.updated_at
+                        fill_type = excluded.fill_type, raw = excluded.raw,
+                        updated_at = excluded.updated_at
                     """,
                     (o.order_id, o.ticker, o.side, o.type, o.status, o.origin, o.quantity,
                      o.filled_quantity, o.limit_price, o.fill_price, o.fill_value, o.fx_rate,
-                     o.taxes, o.currency, o.created_at, o.filled_at, o.raw, now),
+                     o.taxes, o.currency, o.created_at, o.filled_at, o.fill_type, o.raw, now),
                 )
                 count += 1
         return count
@@ -235,19 +250,22 @@ class Ledger:
     # ------------------------------------------------------------------ performance
 
     def filled_orders(self) -> tuple[list[FilledOrder], int]:
-        """Filled buys and sells with a GBP fill value, oldest first, and how many were left out.
+        """Filled trades with a GBP fill value, oldest first, and how many were left out.
 
-        An order is left out when it has no fill time or fill value, or its value isn't in GBP.
+        Partly filled orders count, for what filled. Splits, transfers in and other fills that
+        aren't trades are not decisions, so they aren't measured or counted. An order is left out
+        when it has no fill time or fill value, or its value isn't in GBP.
         """
         with self.connect() as conn:
             rows = conn.execute(
-                """
+                f"""
                 SELECT o.order_id, o.ticker, o.side, o.source, o.source_inferred, r.strategy,
                        o.filled_at, o.fill_value, COALESCE(o.taxes, 0), o.currency
                 FROM orders o LEFT JOIN run_orders r ON r.order_id = o.order_id
-                WHERE o.status = 'FILLED' AND o.side IN ('BUY', 'SELL')
+                WHERE o.status IN ('FILLED', 'PARTIALLY_FILLED') AND o.side IN ('BUY', 'SELL')
+                  AND COALESCE(o.fill_type, '{TRADE_FILL_TYPE}') = '{TRADE_FILL_TYPE}'
                 ORDER BY o.filled_at, o.order_id
-                """
+                """  # nosec B608 - built from a constant, not from input
             ).fetchall()
         orders: list[FilledOrder] = []
         left_out = 0
