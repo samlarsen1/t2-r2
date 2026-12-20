@@ -1,6 +1,6 @@
 # Installed by t2-hq's bin/t2-deploy, which replaces @APP_DIR@ with the deployed app directory.
 [Unit]
-Description=T2-R2 trade ledger ingest
+Description=T2-R2 trade ledger ingest and performance
 Wants=network-online.target
 After=network-online.target time-sync.target
 
@@ -8,6 +8,8 @@ After=network-online.target time-sync.target
 Type=oneshot
 WorkingDirectory=@APP_DIR@
 ExecStart=@APP_DIR@/.venv/bin/t2r2 ingest
+# Runs only if ingest succeeded or was skipped; downloads prices, never calls Trading212
+ExecStart=@APP_DIR@/.venv/bin/t2r2 performance
 # Exit code 3 means skipped (a lock is held), which is not a failure.
 SuccessExitStatus=3
 TimeoutStartSec=30min

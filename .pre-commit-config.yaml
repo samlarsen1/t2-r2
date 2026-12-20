@@ -49,11 +49,12 @@ repos:
 
   - repo: local
     hooks:
-      # SCA: audit every locked dependency in uv.lock against the PyPI/OSV advisory databases
+      # SCA: audit every locked dependency in uv.lock against the PyPI/OSV advisory databases.
+      # t2core is our own git dependency, which pip-audit can't look up; its dependencies are audited.
       - id: pip-audit
         name: pip-audit
         entry: >-
-          bash -c 'uv export --frozen --no-emit-project --no-hashes
+          bash -c 'uv export --frozen --no-emit-project --no-emit-package t2core --no-hashes
           --format requirements-txt -o "${TMPDIR:-/tmp}/t2r2-requirements.txt" >/dev/null
           && .venv/bin/pip-audit --strict --disable-pip --no-deps
           -r "${TMPDIR:-/tmp}/t2r2-requirements.txt"'

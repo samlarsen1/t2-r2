@@ -8,6 +8,7 @@ license = { file = "LICENSE" }
 dependencies = [
     "httpx>=0.27",
     "python-dotenv>=1.0",
+    "t2core",
 ]
 
 [project.scripts]
@@ -32,6 +33,9 @@ packages = ["src/t2r2"]
 [tool.uv]
 # Supply-chain cooldown: ignore package versions published in the last 7 days
 exclude-newer = "7 days"
+
+[tool.uv.sources]
+t2core = { git = "https://github.com/samlarsen1/t2-core", tag = "v0.1.0" }
 
 [tool.ruff]
 line-length = 100

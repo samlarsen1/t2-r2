@@ -1,6 +1,7 @@
 """``t2r2``: the trade ledger droid.
 
     t2r2 ingest [--full] [--no-t212]   run reports + Trading212 order history -> ledger
+    t2r2 performance                   per-lot returns vs the shadow benchmark (no Trading212 call)
     t2r2 export DIR                    each ledger table as CSV
     t2r2 sources                       orders per source (no Trading212 call)
 """
@@ -12,6 +13,7 @@ import logging
 import os
 import sys
 from pathlib import Path
+from typing import Any
 
 from dotenv import load_dotenv
 
@@ -19,6 +21,7 @@ from . import __version__
 from .config import ConfigError, Settings, load_settings
 from .ingest import IngestResult, ingest_history, ingest_runs
 from .ledger import Ledger
+from .performance import PerformanceError, PerformanceResult, measure
 from .t2contract import Exit, RunReport, Skipped, run_lock, t212_lock
 from .t212 import Trading212Error, Trading212Reader
 
@@ -35,6 +38,10 @@ def _parser() -> argparse.ArgumentParser:
     ingest.add_argument("--no-t212", action="store_true",
                         help="read run reports only; don't call Trading212")
     ingest.add_argument("--report", type=Path, help="write the run report here")
+    performance = sub.add_parser(
+        "performance", help="measure every filled order against the shadow benchmark"
+    )
+    performance.add_argument("--report", type=Path, help="write the run report here")
     export = sub.add_parser("export", help="write each table to CSV")
     export.add_argument("folder", type=Path)
     sub.add_parser("sources", help="orders per source")
@@ -64,12 +71,72 @@ def _ingest(args: argparse.Namespace, settings: Settings, report: RunReport) -> 
     return report.finish(Exit.OK, result.summary(), result.to_dict())
 
 
+def _price_store(settings: Settings) -> Any:
+    """t2-core's price store (Yahoo Finance), imported late so other commands stay fast."""
+    from t2core.prices import PriceStore
+
+    return PriceStore(settings.price_db)
+
+
+def _print_summary(result: PerformanceResult) -> None:
+    def pct(value: Any) -> str:
+        return f"{value:+7.1%}" if isinstance(value, float) else "      -"
+
+    print(f"Benchmark: {result.benchmark}")
+    print(f"{'source':<10}{'side':<6}{'lots':>5}{'amount £':>11}{'return':>9}{'bench':>9}"
+          f"{'excess':>9}{'hit':>7}{'xirr':>9}{'bench':>9}")
+    for row in result.summary:
+        if row["grouping"] != "source":
+            continue
+        print(f"{row['source']:<10}{row['side']:<6}{row['lots']:>5}{row['amount_gbp']:>11,.0f}"
+              f"{pct(row.get('return_to_date')):>9}{pct(row.get('bench_return_to_date')):>9}"
+              f"{pct(row.get('excess_to_date')):>9}{pct(row.get('hit_rate')):>7}"
+              f"{pct(row.get('xirr')):>9}{pct(row.get('bench_xirr')):>9}")
+    if result.unpriced:
+        print(f"Unpriced: {', '.join(sorted(result.unpriced))}")
+
+
+def _performance(settings: Settings, report: RunReport) -> Exit:
+    ledger = Ledger(settings.ledger_db)
+    try:
+        with run_lock(DROID):
+            orders, left_out = ledger.filled_orders()
+            result = measure(orders, _price_store(settings), benchmark=settings.benchmark)
+            result.skipped_orders += left_out
+            ledger.replace_performance(result)
+    except Skipped as exc:
+        return report.finish(Exit.SKIPPED, exc.reason)
+    except PerformanceError as exc:
+        return report.finish(Exit.FAILED, "performance failed", errors=[str(exc)])
+    _print_summary(result)
+    errors = [f"{ticker}: {reason}" for ticker, reason in sorted(result.unpriced.items())]
+    return report.finish(Exit.OK, result.summary_text(), result.to_dict(), errors or None)
+
+
 def main(argv: list[str] | None = None) -> int:
     """Run a command; exit codes follow the droid contract (0 ok, 1 failed, 2 config, 3 skip)."""
     load_dotenv()
     logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO").upper(),
                         format="%(asctime)s %(levelname)s %(name)s %(message)s")
     args = _parser().parse_args(argv)
+
+    if args.command == "performance":
+        report = RunReport(droid=DROID, version=__version__, command="performance",
+                           dry_run=None)
+        try:
+            try:
+                settings = load_settings(os.environ, need_key=False)
+            except ConfigError as exc:
+                code = report.finish(Exit.CONFIG, "configuration error", errors=[str(exc)])
+            else:
+                code = _performance(settings, report)
+        except Exception as exc:
+            report.finish(Exit.FAILED, f"crashed: {type(exc).__name__}",
+                          errors=[type(exc).__name__])
+            report.write(args.report)
+            raise
+        report.write(args.report)
+        return int(code)
 
     if args.command != "ingest":
         try:

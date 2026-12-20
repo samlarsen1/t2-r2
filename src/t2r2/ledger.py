@@ -15,9 +15,32 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from .history import AUTOMATIC_ORIGINS, OrderRow
+from .performance import HORIZONS, FilledOrder, PerformanceResult
 from .runs import RunOrder, RunRow
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
+
+_TEXT = "TEXT"
+_LOT_TYPES = {"source": _TEXT, "side": _TEXT, "ticker": _TEXT, "symbol": _TEXT,
+              "strategy": _TEXT, "entry_day": _TEXT, "last_day": _TEXT, "computed_at": _TEXT,
+              "source_inferred": "INTEGER", "days": "INTEGER"}
+_SUMMARY_TYPES = {"grouping": _TEXT, "source": _TEXT, "strategy": _TEXT, "side": _TEXT,
+                  "benchmark": _TEXT, "computed_at": _TEXT, "lots": "INTEGER"}
+
+# Per-horizon columns, e.g. return_5d, bench_5d, excess_5d
+_LOT_HORIZON_COLUMNS = [f"{kind}_{h}d" for h in HORIZONS for kind in ("return", "bench", "excess")]
+_SUMMARY_HORIZON_COLUMNS = [f"avg_{kind}_{h}d" for h in HORIZONS for kind in ("return", "excess")]
+LOT_COLUMNS = [
+    "order_id", "source", "source_inferred", "side", "ticker", "symbol", "strategy",
+    "entry_day", "last_day", "days", "cost_gbp", "fees_gbp", "value_now_gbp",
+    "bench_value_now_gbp", "return_to_date", "bench_to_date", "excess_to_date",
+    *_LOT_HORIZON_COLUMNS, "computed_at",
+]
+SUMMARY_COLUMNS = [
+    "grouping", "source", "strategy", "side", "lots", "amount_gbp", "value_now_gbp",
+    "bench_value_now_gbp", "return_to_date", "bench_return_to_date", "excess_to_date",
+    "hit_rate", "xirr", "bench_xirr", *_SUMMARY_HORIZON_COLUMNS, "benchmark", "computed_at",
+]
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
@@ -66,11 +89,26 @@ CREATE TABLE IF NOT EXISTS orders (
 );
 CREATE INDEX IF NOT EXISTS orders_ticker ON orders(ticker, filled_at);
 CREATE INDEX IF NOT EXISTS orders_source ON orders(source, filled_at);
+-- Derived by `t2r2 performance`: rebuilt in full on every run
+CREATE TABLE IF NOT EXISTS lot_performance (
+    order_id INTEGER PRIMARY KEY,
+    {lot_columns}
+);
+CREATE TABLE IF NOT EXISTS source_performance (
+    {summary_columns}
+);
 CREATE TABLE IF NOT EXISTS meta (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
 """
+
+SCHEMA = SCHEMA.replace(
+    "{lot_columns}", ",\n    ".join(f"{c} {_LOT_TYPES.get(c, 'REAL')}" for c in LOT_COLUMNS[1:])
+).replace(
+    "{summary_columns}",
+    ",\n    ".join(f"{c} {_SUMMARY_TYPES.get(c, 'REAL')}" for c in SUMMARY_COLUMNS),
+)
 
 ATTRIBUTE = f"""
 UPDATE orders SET
@@ -94,7 +132,7 @@ UPDATE orders SET
     run_id = (SELECT run_id FROM run_orders r WHERE r.order_id = orders.order_id)
 """  # nosec B608 - built from a constant set, not from input
 
-EXPORT_TABLES = ("orders", "runs", "run_orders")
+EXPORT_TABLES = ("orders", "runs", "run_orders", "lot_performance", "source_performance")
 
 
 class Ledger:
@@ -112,7 +150,7 @@ class Ledger:
             conn.execute("PRAGMA foreign_keys=ON")
             conn.executescript(SCHEMA)
             conn.execute(
-                "INSERT OR IGNORE INTO meta VALUES ('schema_version', ?)", (str(SCHEMA_VERSION),)
+                "INSERT OR REPLACE INTO meta VALUES ('schema_version', ?)", (str(SCHEMA_VERSION),)
             )
             with conn:
                 yield conn
@@ -193,6 +231,76 @@ class Ledger:
                 "SELECT source, COUNT(*) FROM orders GROUP BY source ORDER BY source"
             ).fetchall()
         return {source: count for source, count in rows}
+
+    # ------------------------------------------------------------------ performance
+
+    def filled_orders(self) -> tuple[list[FilledOrder], int]:
+        """Filled buys and sells with a GBP fill value, oldest first, and how many were left out.
+
+        An order is left out when it has no fill time or fill value, or its value isn't in GBP.
+        """
+        with self.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT o.order_id, o.ticker, o.side, o.source, o.source_inferred, r.strategy,
+                       o.filled_at, o.fill_value, COALESCE(o.taxes, 0), o.currency
+                FROM orders o LEFT JOIN run_orders r ON r.order_id = o.order_id
+                WHERE o.status = 'FILLED' AND o.side IN ('BUY', 'SELL')
+                ORDER BY o.filled_at, o.order_id
+                """
+            ).fetchall()
+        orders: list[FilledOrder] = []
+        left_out = 0
+        for (order_id, ticker, side, source, inferred, strategy, filled_at, value, taxes,
+             currency) in rows:
+            if not filled_at or not value or value <= 0 or currency not in (None, "GBP"):
+                left_out += 1
+                continue
+            orders.append(FilledOrder(
+                order_id=order_id, ticker=ticker, side=side, source=source,
+                source_inferred=bool(inferred), strategy=strategy, filled_at=filled_at,
+                cost_gbp=float(value), fees_gbp=min(float(taxes), float(value)),
+            ))
+        return orders, left_out
+
+    def replace_performance(self, result: PerformanceResult) -> None:
+        """Replace both performance tables with ``result``, in one transaction."""
+        now = datetime.now(UTC).isoformat()
+        lot_rows = []
+        for lot in result.lots:
+            o = lot.order
+            row: dict[str, object] = {
+                "order_id": o.order_id, "source": o.source,
+                "source_inferred": int(o.source_inferred), "side": o.side, "ticker": o.ticker,
+                "symbol": lot.symbol, "strategy": o.strategy,
+                "entry_day": lot.entry_day.isoformat(), "last_day": lot.last_day.isoformat(),
+                "days": lot.days, "cost_gbp": o.cost_gbp, "fees_gbp": o.fees_gbp,
+                "value_now_gbp": lot.value_now_gbp, "bench_value_now_gbp": lot.bench_value_now_gbp,
+                "return_to_date": lot.returns.get("to_date"),
+                "bench_to_date": lot.bench.get("to_date"),
+                "excess_to_date": lot.excess("to_date"), "computed_at": now,
+            }
+            for h in HORIZONS:
+                row[f"return_{h}d"] = lot.returns.get(f"{h}d")
+                row[f"bench_{h}d"] = lot.bench.get(f"{h}d")
+                row[f"excess_{h}d"] = lot.excess(f"{h}d")
+            lot_rows.append([row[c] for c in LOT_COLUMNS])
+        summary_rows = [
+            [{**s, "benchmark": result.benchmark, "computed_at": now}.get(c)
+             for c in SUMMARY_COLUMNS]
+            for s in result.summary
+        ]
+        with self.connect() as conn:
+            conn.execute("DELETE FROM lot_performance")
+            conn.execute("DELETE FROM source_performance")
+            conn.executemany(
+                f"INSERT INTO lot_performance VALUES ({', '.join('?' * len(LOT_COLUMNS))})",  # nosec B608
+                lot_rows,
+            )
+            conn.executemany(
+                f"INSERT INTO source_performance VALUES ({', '.join('?' * len(SUMMARY_COLUMNS))})",  # nosec B608
+                summary_rows,
+            )
 
     # ------------------------------------------------------------------ export
 
