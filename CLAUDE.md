@@ -47,7 +47,7 @@ uv run t2r2 export DIR | sources
 - **Keep the documents generic.** No personal names, machine names or home-directory paths.
 - Tests mock Trading212 with `httpx.MockTransport` and prices with a fake `Prices`; they never
   touch the network.
-- **Prices come from `t2-core`'s price store**, pinned by git tag (or commit until it has one).
+- **Prices come from `t2-core`'s price store**, pinned by git tag.
   Performance is derived: `lot_performance` and `source_performance` are rebuilt in full each run.
 - Git: commit only on `feature/<name>`, `bug/<name>`, `task/<name>` or `hotfix/<name>` branches;
   never directly on `main`.

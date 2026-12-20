@@ -1411,7 +1411,7 @@ wheels = [
 [[package]]
 name = "t2core"
 version = "0.1.0"
-source = { git = "https://github.com/samlarsen1/t2-core?rev=dcac3c05ba060df0630d1d66077835ce81d26d4c#dcac3c05ba060df0630d1d66077835ce81d26d4c" }
+source = { git = "https://github.com/samlarsen1/t2-core?tag=v0.1.0#084b97e00b777f4b7f96f045743c09a61ff9ad21" }
 dependencies = [
     { name = "yfinance" },
 ]
@@ -1439,7 +1439,7 @@ dev = [
 requires-dist = [
     { name = "httpx", specifier = ">=0.27" },
     { name = "python-dotenv", specifier = ">=1.0" },
-    { name = "t2core", git = "https://github.com/samlarsen1/t2-core?rev=dcac3c05ba060df0630d1d66077835ce81d26d4c" },
+    { name = "t2core", git = "https://github.com/samlarsen1/t2-core?tag=v0.1.0" },
 ]
 
 [package.metadata.requires-dev]

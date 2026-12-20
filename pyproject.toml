@@ -35,7 +35,7 @@ packages = ["src/t2r2"]
 exclude-newer = "7 days"
 
 [tool.uv.sources]
-t2core = { git = "https://github.com/samlarsen1/t2-core", rev = "dcac3c05ba060df0630d1d66077835ce81d26d4c" }  # pragma: allowlist secret (a commit id, not a secret)
+t2core = { git = "https://github.com/samlarsen1/t2-core", tag = "v0.1.0" }
 
 [tool.ruff]
 line-length = 100
