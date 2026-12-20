@@ -55,7 +55,8 @@ Yahoo prices (t2-core price store) ───────────► t2r2 per
    | `API` | yes | the droid that named it | 0 |
    | `API` | no, and it's a buy | `t2-d2` | 1 |
    | `API` | no, and it's a sell | `t2-k2` | 1 |
-   | `AUTOINVEST`, `SYSTEM` | — | `automatic` | 0 |
+   | `AUTOINVEST`, `INSTRUMENT_AUTOINVEST`, `SYSTEM` | — | `automatic` | 0 |
+   | a fill that isn't a trade (stock split, `FOP` transfer in) | — | `non-trade` | 0 |
    | anything else (app, website) | — | `manual` | 0 |
 
    Inferred sources cover orders placed before `t2-d2` recorded order ids in its run reports.
@@ -89,9 +90,12 @@ index fund (`T2R2_BENCHMARK`, `VWRP.L` by default) on the same day.
   excess return is the lot's return minus the benchmark's over the same days.
 - **Sells** are measured the other way: what the shares sold did afterwards. A negative figure
   means selling avoided a loss.
+- **Only trades are measured.** Stock splits, shares transferred in (`FOP`) and other fills that
+  aren't trades get the source `non-trade` and are left out. Partly filled orders count for what
+  filled. Recurring investments (`INSTRUMENT_AUTOINVEST`) count as `automatic`, like pies.
 - **Per source**, the buy summary adds up the lots "as if held": value now against the
   benchmark's value now, the share of lots that beat it (hit rate), and the money-weighted
-  return (XIRR) of the same cash flows in each, once the oldest lot is 30 days old.
+  return (XIRR) of the same cash flows in each, once the oldest lot is a year old.
 
 It downloads prices through `t2-core`'s price store (`T2_PRICE_DB`) and never calls Trading212.
 A ticker Yahoo can't price is listed in the run report and left out; a benchmark it can't price

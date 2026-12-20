@@ -103,3 +103,44 @@ def test_export_leaves_out_raw_payloads(tmp_path: Path) -> None:
     with paths[0].open() as handle:
         rows = list(csv.DictReader(handle))
     assert "raw" not in rows[0] and rows[0]["source"] == "t2-d2"
+
+
+def test_splits_and_transfers_are_not_trades(tmp_path: Path) -> None:
+    ledger, _ = _setup(tmp_path)
+    split = item(1, origin=None, fill_type="STOCK_SPLIT")
+    transfer_in = item(2, origin=None, fill_type="FOP")
+    split["order"].pop("initiatedFrom")
+    transfer_in["order"].pop("initiatedFrom")
+    ingest_history(ledger, Pages([
+        split, transfer_in,
+        item(3, origin="INSTRUMENT_AUTOINVEST"),     # a recurring investment
+        item(4, origin="AUTOINVEST", status="PARTIALLY_FILLED"),
+    ]), IngestResult())
+
+    assert ledger.attribute() == {"automatic": 2, "non-trade": 2}
+    orders, left_out = ledger.filled_orders()
+    assert [o.order_id for o in orders] == [3, 4]   # partly filled counts; non-trades don't
+    assert left_out == 0
+
+
+def test_an_older_ledger_gains_fill_type_from_the_raw_items(tmp_path: Path) -> None:
+    import json
+    import sqlite3
+
+    path = tmp_path / "ledger.db"
+    with sqlite3.connect(path) as conn:  # the schema before fill_type existed
+        conn.execute("""CREATE TABLE orders (order_id INTEGER PRIMARY KEY, ticker TEXT NOT NULL,
+            side TEXT, type TEXT, status TEXT, origin TEXT, quantity REAL, filled_quantity REAL,
+            limit_price REAL, fill_price REAL, fill_value REAL, fx_rate REAL, taxes REAL,
+            currency TEXT, created_at TEXT, filled_at TEXT,
+            source TEXT NOT NULL DEFAULT 'unknown', source_inferred INTEGER NOT NULL DEFAULT 0,
+            run_id TEXT, raw TEXT NOT NULL, updated_at TEXT NOT NULL)""")
+        conn.execute("INSERT INTO orders (order_id, ticker, side, status, raw, updated_at)"
+                     " VALUES (1, 'NFLX_US_EQ', 'BUY', 'FILLED', ?, 'x')",
+                     (json.dumps(item(1, fill_type="STOCK_SPLIT")),))
+
+    ledger = Ledger(path)
+    ledger.attribute()
+    with ledger.connect() as conn:
+        assert conn.execute("SELECT fill_type, source FROM orders").fetchone() == (
+            "STOCK_SPLIT", "non-trade")

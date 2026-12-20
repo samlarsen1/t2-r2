@@ -171,7 +171,11 @@ def test_summary_compares_sources_and_modes() -> None:
     assert d2["hit_rate"] == pytest.approx(0.5)
     assert d2["return_to_date"] == pytest.approx((1.01**69 - 1) / 2)
     assert d2["bench_return_to_date"] == pytest.approx(0.0)
-    assert d2["xirr"] is not None and d2["xirr"] > d2["bench_xirr"]
+    assert "xirr" not in d2  # under a year old
+    a_year_on = summarise(result.lots, START + timedelta(days=400))
+    d2_later = next(r for r in a_year_on if (r["grouping"], r["source"]) == ("source", "t2-d2")
+                    and r["side"] == "BUY")
+    assert d2_later["xirr"] is not None and d2_later["xirr"] > d2_later["bench_xirr"]
     assert by_key[("strategy", "t2-d2", "mild", "BUY")]["lots"] == 1
     assert by_key[("source", "manual", None, "BUY")]["amount_gbp"] == 300.0
     assert by_key[("source", "all", None, "BUY")]["lots"] == 3

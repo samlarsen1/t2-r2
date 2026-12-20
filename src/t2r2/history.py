@@ -14,7 +14,10 @@ from typing import Any
 
 # Where an order was placed, as Trading212 reports it, mapped to who decided it
 API_ORIGINS = frozenset({"API"})
-AUTOMATIC_ORIGINS = frozenset({"AUTOINVEST", "SYSTEM"})
+# Pies (AUTOINVEST) and recurring investments in one instrument (INSTRUMENT_AUTOINVEST)
+AUTOMATIC_ORIGINS = frozenset({"AUTOINVEST", "INSTRUMENT_AUTOINVEST", "SYSTEM"})
+# A fill of any other type (STOCK_SPLIT, FOP for shares transferred in, ...) is not a trade
+TRADE_FILL_TYPE = "TRADE"
 FINAL_STATUSES = frozenset({"FILLED", "CANCELLED", "REJECTED"})
 
 
@@ -39,6 +42,7 @@ class OrderRow:
     created_at: str | None
     filled_at: str | None
     raw: str
+    fill_type: str | None = None  # TRADE for a real trade; None in the older flat shape
 
     @property
     def is_final(self) -> bool:
@@ -110,4 +114,5 @@ def parse_item(item: dict[str, Any]) -> OrderRow | None:
         created_at=_str(order.get("createdAt", order.get("dateCreated"))),
         filled_at=_str(fill.get("filledAt", order.get("dateExecuted"))),
         raw=json.dumps(item, sort_keys=True, separators=(",", ":")),
+        fill_type=_str(fill.get("type")),
     )
