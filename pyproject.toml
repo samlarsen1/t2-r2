@@ -1,6 +1,6 @@
 [project]
 name = "t2r2"
-version = "0.1.0"
+version = "0.1.1"
 description = "Trade ledger droid: records every Trading212 order and fill, and who placed it"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -35,7 +35,7 @@ packages = ["src/t2r2"]
 exclude-newer = "7 days"
 
 [tool.uv.sources]
-t2core = { git = "https://github.com/samlarsen1/t2-core", tag = "v0.1.0" }
+t2core = { git = "https://github.com/samlarsen1/t2-core", tag = "v0.1.1" }
 
 [tool.ruff]
 line-length = 100
