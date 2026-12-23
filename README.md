@@ -46,7 +46,9 @@ Yahoo prices (t2-core price store) ───────────► t2r2 per
 2. **Order history.** Reads `GET /api/v0/equity/history/orders`, newest first, 50 orders a page,
    11 seconds apart (the endpoint allows 6 requests a minute). It stops at the first page whose
    orders are all already stored as filled, cancelled or rejected, so a normal run reads one or
-   two pages. `--full` reads everything; the first run does that anyway.
+   two pages. `--full` reads everything; the first run does that anyway. If a read fails part way,
+   the ledger remembers (in its `meta` table), and the next run reads past the pages it already
+   has until it reaches orders stored before the interruption, or the end of the history.
 3. **Attribution.** Every order gets a `source`, recomputed on each run so a late run report
    corrects an earlier guess:
 

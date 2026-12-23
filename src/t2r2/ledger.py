@@ -194,8 +194,32 @@ class Ledger:
 
     # ------------------------------------------------------------------ Trading212 history
 
-    def known_final(self, order_ids: Iterable[int]) -> set[int]:
-        """The ids among ``order_ids`` already stored with a final status."""
+    def begin_history(self) -> str | None:
+        """Mark a history read as unfinished, until ``finish_history``.
+
+        Returns when the earlier read that never finished began, or None if there wasn't one.
+        That time is kept, however many reads in a row are interrupted.
+        """
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT value FROM meta WHERE key = 'history_unfinished_since'"
+            ).fetchone()
+            if row is not None:
+                return str(row[0])
+            conn.execute("INSERT INTO meta VALUES ('history_unfinished_since', ?)",
+                         (datetime.now(UTC).isoformat(),))
+        return None
+
+    def finish_history(self) -> None:
+        """Record that a history read completed."""
+        with self.connect() as conn:
+            conn.execute("DELETE FROM meta WHERE key = 'history_unfinished_since'")
+
+    def known_final(self, order_ids: Iterable[int], *, before: str | None = None) -> set[int]:
+        """The ids among ``order_ids`` already stored with a final status.
+
+        With ``before`` (an ISO time), only those last written before it.
+        """
         ids = list(order_ids)
         if not ids:
             return set()
@@ -203,8 +227,9 @@ class Ledger:
         with self.connect() as conn:
             rows = conn.execute(
                 f"SELECT order_id FROM orders WHERE order_id IN ({placeholders})"  # nosec B608
-                " AND status IN ('FILLED', 'CANCELLED', 'REJECTED')",
-                ids,
+                " AND status IN ('FILLED', 'CANCELLED', 'REJECTED')"
+                " AND (? IS NULL OR updated_at < ?)",
+                [*ids, before, before],
             ).fetchall()
         return {row[0] for row in rows}
 
