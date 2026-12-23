@@ -58,7 +58,14 @@ def ingest_history(
 
     A page is "nothing new" when every order on it is already stored with a final status
     (filled, cancelled or rejected). ``full`` reads every page.
+
+    If the last read didn't finish, the orders it stored don't count: there may be a gap below
+    them, so reading goes on to the orders stored before that read began.
     """
+    unfinished_since = ledger.begin_history()
+    if unfinished_since is not None:
+        logger.warning("the history read begun at %s didn't finish; reading past its orders",
+                       unfinished_since)
     for page in source.history_pages():
         result.pages += 1
         rows = []
@@ -68,8 +75,9 @@ def ingest_history(
                 result.skipped_items += 1
             else:
                 rows.append(row)
-        already_final = ledger.known_final(r.order_id for r in rows)
+        already_final = ledger.known_final((r.order_id for r in rows), before=unfinished_since)
         result.orders += ledger.add_orders(rows)
         if not full and rows and all(r.order_id in already_final for r in rows):
             logger.info("history caught up after %d pages", result.pages)
-            return
+            break
+    ledger.finish_history()
