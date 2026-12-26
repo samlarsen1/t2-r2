@@ -152,6 +152,7 @@ uv run t2r2 export exports/   # every table as CSV, performance included (no raw
 T2-R2 follows the T2 droid contract (t2-hq `CONTRACT.md`) for `ingest`:
 
 - **Run report** in `var/runs/` (or `$T2_RUNS_DIR`), with counts per source in `result`.
+  Its `version` is the installed package's, or `unknown` if the package isn't installed.
 - **Exit codes:** `0` ok, `1` failed (Trading212 history failed; run reports are still stored),
   `2` configuration error, `3` skipped (a lock is held).
 - **Locks:** its own run lock, and the shared Trading212 account lock around history calls.
