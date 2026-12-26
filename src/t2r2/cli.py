@@ -12,12 +12,12 @@ import argparse
 import logging
 import os
 import sys
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Any
 
 from dotenv import load_dotenv
 
-from . import __version__
 from .config import ConfigError, Settings, load_settings
 from .ingest import IngestResult, ingest_history, ingest_runs
 from .ledger import Ledger
@@ -26,7 +26,16 @@ from .t2contract import Exit, RunReport, Skipped, run_lock, t212_lock
 from .t212 import Trading212Error, Trading212Reader
 
 DROID = "t2-r2"
+PACKAGE = "t2r2"  # the name in pyproject.toml, which isn't the droid's name
 logger = logging.getLogger("t2r2")
+
+
+def _version() -> str:
+    """The installed package's version, or ``unknown`` if it isn't installed."""
+    try:
+        return version(PACKAGE)
+    except PackageNotFoundError:
+        return "unknown"
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -128,7 +137,7 @@ def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
 
     if args.command == "performance":
-        report = RunReport(droid=DROID, version=__version__, command="performance",
+        report = RunReport(droid=DROID, version=_version(), command="performance",
                            dry_run=None)
         try:
             try:
@@ -160,7 +169,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"{source:<10}{count:>6}")
         return int(Exit.OK)
 
-    report = RunReport(droid=DROID, version=__version__, command="ingest", dry_run=None)
+    report = RunReport(droid=DROID, version=_version(), command="ingest", dry_run=None)
     try:
         try:
             settings = load_settings(os.environ, need_key=not args.no_t212)
