@@ -49,5 +49,8 @@ uv run t2r2 export DIR | sources
   touch the network.
 - **Prices come from `t2-core`'s price store**, pinned by git tag.
   Performance is derived: `lot_performance` and `source_performance` are rebuilt in full each run.
+- **Only a new version is deployed.** A pull request that changes the code, its dependencies or anything
+  else that gets deployed raises the version in `pyproject.toml` (and `uv.lock`). The `New version`
+  check enforces it: never skip or loosen it. `version.yml` is a copy; the original is in `t2-hq`.
 - Git: commit only on `feature/<name>`, `bug/<name>`, `task/<name>` or `hotfix/<name>` branches;
   never directly on `main`.
