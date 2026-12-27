@@ -1,6 +1,6 @@
 [project]
 name = "t2r2"
-version = "0.1.4"
+dynamic = ["version"]
 description = "Trade ledger droid: records every Trading212 order and fill, and who placed it"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -27,12 +27,19 @@ dev = [
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
+[tool.hatch.version]
+# The first two numbers. The release tags count the last one (see CLAUDE.md).
+path = "VERSION"
+pattern = '(?P<version>\d+\.\d+)'
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/t2r2"]
 
 [tool.uv]
 # Supply-chain cooldown: ignore package versions published in the last 7 days
 exclude-newer = "7 days"
+# Rebuild the installed package when VERSION changes too
+cache-keys = [{ file = "pyproject.toml" }, { file = "VERSION" }]
 
 [tool.uv.sources]
 t2core = { git = "https://github.com/samlarsen1/t2-core", tag = "v0.1.2" }

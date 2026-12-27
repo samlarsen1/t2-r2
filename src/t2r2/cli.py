@@ -31,7 +31,9 @@ logger = logging.getLogger("t2r2")
 
 
 def _version() -> str:
-    """The installed package's version, or ``unknown`` if it isn't installed."""
+    """The deployed release, which ``t2-deploy`` names, or else what the installed package says."""
+    if released := os.getenv("T2_VERSION"):
+        return released
     try:
         return version(PACKAGE)
     except PackageNotFoundError:

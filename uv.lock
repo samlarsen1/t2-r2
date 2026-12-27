@@ -1418,7 +1418,6 @@ dependencies = [
 
 [[package]]
 name = "t2r2"
-version = "0.1.4"
 source = { editable = "." }
 dependencies = [
     { name = "httpx" },
