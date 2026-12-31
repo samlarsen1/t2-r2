@@ -141,8 +141,8 @@ def _print_realised(summary: list[dict[str, Any]]) -> None:
     if total["unknown"]:
         print(f"Not counted: {total['unknown']} sales with no profit figure from Trading212.")
     if total["incomplete"]:
-        print(f"Counted in part: {total['incomplete']} sales filled in several goes, of which the"
-              " ledger holds only one.")
+        print(f"Counted in part: {total['incomplete']} sales with fills that the ledger doesn't"
+              " have yet. The next full history read adds them.")
 
 
 def _performance(settings: Settings, report: RunReport) -> Exit:

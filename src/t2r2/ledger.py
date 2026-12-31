@@ -1,15 +1,18 @@
 """The ledger: one SQLite file of runs, orders and fills, and who placed each order.
 
-Every write is an upsert by a natural key (run id, Trading212 order id), so ingesting the same
-run reports or history again never duplicates anything. Attribution is recomputed after every
-ingest, so a run report that arrives late corrects an earlier guess.
+Every write is an upsert by a natural key (run id, Trading212 order id or fill id), so ingesting
+the same run reports or history again never duplicates anything. Attribution is recomputed after
+every ingest, so a run report that arrives late corrects an earlier guess.
+
+An order can be filled in several goes. Each fill is a row in ``fills``, and the order's own fill
+columns are their totals.
 """
 
 from __future__ import annotations
 
 import csv
 import sqlite3
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Sequence
 from contextlib import closing, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -20,7 +23,9 @@ from .performance import HORIZONS, FilledOrder, PerformanceResult
 from .realised import Sale
 from .runs import RunOrder, RunRow
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
+# Marks a ledger whose whole history has to be read again: no order was stored before this
+READ_ALL_AGAIN = "1970-01-01T00:00:00+00:00"
 
 _TEXT = "TEXT"
 _LOT_TYPES = {"source": _TEXT, "side": _TEXT, "ticker": _TEXT, "symbol": _TEXT,
@@ -67,7 +72,7 @@ CREATE TABLE IF NOT EXISTS run_orders (
     strategy TEXT,
     reason   TEXT
 );
--- Every order in Trading212's history, with its fill
+-- Every order in Trading212's history, with the totals of its fills
 CREATE TABLE IF NOT EXISTS orders (
     order_id        INTEGER PRIMARY KEY,
     ticker          TEXT NOT NULL,
@@ -97,6 +102,22 @@ CREATE TABLE IF NOT EXISTS orders (
     raw             TEXT NOT NULL,
     updated_at      TEXT NOT NULL
 );
+-- Each fill of an order: several when it was filled in several goes
+CREATE TABLE IF NOT EXISTS fills (
+    fill_id         INTEGER PRIMARY KEY,
+    order_id        INTEGER NOT NULL,
+    quantity        REAL,
+    price           REAL,
+    value           REAL,
+    fx_rate         REAL,
+    taxes           REAL,
+    currency        TEXT,
+    filled_at       TEXT,
+    fill_type       TEXT,
+    realised_profit REAL,
+    updated_at      TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS fills_order ON fills(order_id);
 CREATE INDEX IF NOT EXISTS orders_ticker ON orders(ticker, filled_at);
 CREATE INDEX IF NOT EXISTS orders_source ON orders(source, filled_at);
 -- Derived by `t2r2 performance`: rebuilt in full on every run
@@ -157,9 +178,30 @@ UPDATE orders SET
     run_id = (SELECT run_id FROM run_orders r WHERE r.order_id = orders.order_id)
 """  # nosec B608 - built from a constant set, not from input
 
-EXPORT_TABLES = ("orders", "runs", "run_orders", "lot_performance", "source_performance",
+EXPORT_TABLES = ("orders", "fills", "runs", "run_orders", "lot_performance", "source_performance",
                  "realised_profit")
 
+
+# An order's fill columns from its fills. A sum with an unknown part is unknown, not smaller.
+TOTAL_FILLS = """
+UPDATE orders SET
+    filled_quantity = f.quantity, fill_price = f.price, fill_value = f.value, fx_rate = f.fx_rate,
+    taxes = f.taxes, currency = f.currency, filled_at = f.filled_at, fill_type = f.fill_type,
+    realised_profit = f.realised_profit
+FROM (
+    SELECT order_id,
+        SUM(quantity) AS quantity,
+        SUM(price * quantity) / SUM(quantity) AS price,
+        CASE WHEN COUNT(value) = COUNT(*) THEN SUM(value) END AS value,
+        SUM(fx_rate * quantity) / SUM(quantity) AS fx_rate,
+        SUM(taxes) AS taxes, MIN(currency) AS currency,
+        MIN(filled_at) AS filled_at, MIN(fill_type) AS fill_type,
+        CASE WHEN COUNT(realised_profit) = COUNT(*) THEN SUM(realised_profit) END
+            AS realised_profit
+    FROM fills WHERE order_id = ? GROUP BY order_id
+) AS f
+WHERE orders.order_id = f.order_id
+"""
 
 # Columns added to ``orders`` since the first schema, and how to fill them for older rows. The raw
 # item is kept with every order, so they can be re-parsed in place.
@@ -180,15 +222,43 @@ def _migrate(conn: sqlite3.Connection) -> None:
         columns = {row[1] for row in conn.execute("PRAGMA table_info(orders)")}
         return [name for name in _ADDED_COLUMNS if name not in columns]
 
-    if not missing():
+    def version() -> int:
+        row = conn.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
+        return int(row[0]) if row else 0
+
+    if version() >= SCHEMA_VERSION and not missing():
         return
     # One transaction, so an interrupted upgrade can't leave a column added but never filled
     conn.execute("BEGIN IMMEDIATE")
     with conn:
-        for name in missing():  # asked again: another process may have upgraded it meanwhile
+        # Both are asked again: another process may have upgraded the ledger meanwhile
+        for name in missing():
             kind, fill = _ADDED_COLUMNS[name]
             conn.execute(f"ALTER TABLE orders ADD COLUMN {name} {kind}")
             conn.execute(fill)
+        if version() < 5 and conn.execute("SELECT 1 FROM orders LIMIT 1").fetchone():
+            _start_fills(conn)
+        conn.execute(
+            "INSERT OR REPLACE INTO meta VALUES ('schema_version', ?)", (str(SCHEMA_VERSION),)
+        )
+
+
+def _start_fills(conn: sqlite3.Connection) -> None:
+    """Fill ``fills`` from a ledger that kept one fill per order, and ask for the rest.
+
+    The other fills were never stored, so the next history read has to be a full one.
+    """
+    conn.execute(
+        """
+        INSERT OR IGNORE INTO fills
+        SELECT json_extract(raw, '$.fill.id'), order_id, filled_quantity, fill_price, fill_value,
+               fx_rate, taxes, currency, filled_at, fill_type, realised_profit, updated_at
+        FROM orders WHERE json_type(raw, '$.fill.id') = 'integer'
+        """
+    )
+    conn.execute(
+        "INSERT OR REPLACE INTO meta VALUES ('history_unfinished_since', ?)", (READ_ALL_AGAIN,)
+    )
 
 
 class Ledger:
@@ -206,9 +276,6 @@ class Ledger:
             conn.execute("PRAGMA foreign_keys=ON")
             conn.executescript(SCHEMA)
             _migrate(conn)
-            conn.execute(
-                "INSERT OR REPLACE INTO meta VALUES ('schema_version', ?)", (str(SCHEMA_VERSION),)
-            )
             with conn:
                 yield conn
 
@@ -258,28 +325,27 @@ class Ledger:
         with self.connect() as conn:
             conn.execute("DELETE FROM meta WHERE key = 'history_unfinished_since'")
 
-    def known_final(self, order_ids: Iterable[int], *, before: str | None = None) -> set[int]:
-        """The ids among ``order_ids`` already stored with a final status.
+    def all_known(self, items: Sequence[OrderRow], *, before: str | None = None) -> bool:
+        """Whether every one of ``items`` is stored: its order with a final status, and its fill.
 
-        With ``before`` (an ISO time), only those last written before it.
+        With ``before`` (an ISO time), only orders last written before it count.
         """
-        ids = list(order_ids)
-        if not ids:
-            return set()
-        placeholders = ", ".join("?" * len(ids))
         with self.connect() as conn:
-            rows = conn.execute(
-                f"SELECT order_id FROM orders WHERE order_id IN ({placeholders})"  # nosec B608
-                " AND status IN ('FILLED', 'CANCELLED', 'REJECTED')"
-                " AND (? IS NULL OR updated_at < ?)",
-                [*ids, before, before],
-            ).fetchall()
-        return {row[0] for row in rows}
+            return all(
+                conn.execute(
+                    "SELECT 1 FROM orders WHERE order_id = ?"
+                    " AND status IN ('FILLED', 'CANCELLED', 'REJECTED')"
+                    " AND (? IS NULL OR updated_at < ?)"
+                    " AND (? IS NULL OR EXISTS (SELECT 1 FROM fills WHERE fill_id = ?))",
+                    (o.order_id, before, before, o.fill_id, o.fill_id),
+                ).fetchone()
+                for o in items
+            )
 
     def add_orders(self, orders: Iterable[OrderRow]) -> int:
-        """Upsert historical orders. Returns how many were written."""
+        """Upsert history items, then total each order's fills. Returns how many orders."""
         now = datetime.now(UTC).isoformat()
-        count = 0
+        written: set[int] = set()
         with self.connect() as conn:
             for o in orders:
                 conn.execute(
@@ -306,8 +372,16 @@ class Ledger:
                      o.taxes, o.currency, o.created_at, o.filled_at, o.fill_type,
                      o.realised_profit, o.raw, now),
                 )
-                count += 1
-        return count
+                if o.fill_id is not None:
+                    conn.execute(
+                        "INSERT OR REPLACE INTO fills VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        (o.fill_id, o.order_id, o.filled_quantity, o.fill_price, o.fill_value,
+                         o.fx_rate, o.taxes, o.currency, o.filled_at, o.fill_type,
+                         o.realised_profit, now),
+                    )
+                written.add(o.order_id)
+            conn.executemany(TOTAL_FILLS, [(order_id,) for order_id in written])
+        return len(written)
 
     def attribute(self) -> dict[str, int]:
         """Recompute every order's source. Returns the number of orders per source."""
@@ -371,7 +445,7 @@ class Ledger:
                 source=source, strategy=strategy,
                 net_gbp=value if currency in (None, "GBP") else None,
                 fees_gbp=float(taxes), profit_gbp=profit,
-                # The order's total against the one fill stored with it
+                # What the order says was filled, against the fills stored
                 is_complete=not (filled and total) or total - filled <= total * 1e-6,
             )
             for source, strategy, value, taxes, currency, profit, filled, total in rows

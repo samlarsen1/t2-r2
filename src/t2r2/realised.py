@@ -23,7 +23,7 @@ class Sale:
     net_gbp: float | None  # received, after fees; None if not known in GBP
     fees_gbp: float
     profit_gbp: float | None  # None if Trading212 gave no figure
-    is_complete: bool = True  # False when the ledger holds only some of the order's fills
+    is_complete: bool = True  # False while the ledger lacks some of the order's fills
 
     @property
     def is_known(self) -> bool:

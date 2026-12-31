@@ -9,7 +9,7 @@ from typing import Any, Protocol
 
 from .config import TRADING_DROIDS, Settings
 from .history import parse_item
-from .ledger import Ledger
+from .ledger import READ_ALL_AGAIN, Ledger
 from .runs import read_runs
 
 logger = logging.getLogger(__name__)
@@ -57,13 +57,15 @@ def ingest_history(
     """Store history pages, newest first, until a page holds nothing new.
 
     A page is "nothing new" when every order on it is already stored with a final status
-    (filled, cancelled or rejected). ``full`` reads every page.
+    (filled, cancelled or rejected), and so is every fill. ``full`` reads every page.
 
     If the last read didn't finish, the orders it stored don't count: there may be a gap below
     them, so reading goes on to the orders stored before that read began.
     """
     unfinished_since = ledger.begin_history()
-    if unfinished_since is not None:
+    if unfinished_since == READ_ALL_AGAIN:
+        logger.info("reading the whole history again, for fills an older version didn't keep")
+    elif unfinished_since is not None:
         logger.warning("the history read begun at %s didn't finish; reading past its orders",
                        unfinished_since)
     for page in source.history_pages():
@@ -75,9 +77,9 @@ def ingest_history(
                 result.skipped_items += 1
             else:
                 rows.append(row)
-        already_final = ledger.known_final((r.order_id for r in rows), before=unfinished_since)
+        nothing_new = ledger.all_known(rows, before=unfinished_since)
         result.orders += ledger.add_orders(rows)
-        if not full and rows and all(r.order_id in already_final for r in rows):
+        if not full and rows and nothing_new:
             logger.info("history caught up after %d pages", result.pages)
             break
     ledger.finish_history()

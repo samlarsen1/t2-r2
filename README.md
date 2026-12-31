@@ -46,10 +46,11 @@ Yahoo prices (t2-core price store) ───────────► t2r2 per
    strategy and reason). Dry runs are ignored.
 2. **Order history.** Reads `GET /api/v0/equity/history/orders`, newest first, 50 orders a page,
    11 seconds apart (the endpoint allows 6 requests a minute). It stops at the first page whose
-   orders are all already stored as filled, cancelled or rejected, so a normal run reads one or
+   orders are all already stored as filled, cancelled or rejected, with their fills, so a normal run reads one or
    two pages. `--full` reads everything; the first run does that anyway. If a read fails part way,
    the ledger remembers (in its `meta` table), and the next run reads past the pages it already
-   has until it reaches orders stored before the interruption, or the end of the history.
+   has until it reaches orders stored before the interruption, or the end of the history. A ledger from
+   before the `fills` table kept one fill per order, so its next run reads everything once more.
 3. **Attribution.** Every order gets a `source`, recomputed on each run so a late run report
    corrects an earlier guess:
 
@@ -64,7 +65,7 @@ Yahoo prices (t2-core price store) ───────────► t2r2 per
 
    Inferred sources cover orders placed before `t2-d2` recorded order ids in its run reports.
 
-Every write is an upsert by Trading212 order id or run id, so re-running, or replaying all
+Every write is an upsert by Trading212 order id, fill id or run id, so re-running, or replaying all
 history with `--full`, never duplicates anything. The raw history item is kept with each order,
 so fields can be re-parsed later without fetching again.
 
@@ -75,6 +76,7 @@ so fields can be re-parsed later without fetching again.
 | Table | Holds |
 |---|---|
 | `orders` | every order: ticker, side, type, status, origin, quantities, limit and fill price, fill value and taxes in the account currency, Trading212's profit on a sell (`realised_profit`), times, `source`, `source_inferred`, `run_id` |
+| `fills` | every fill: an order filled in several goes has several, and its fill columns in `orders` are their totals (average price, time of the first) |
 | `runs` | one row per trading-droid run report |
 | `run_orders` | the orders each run report names, with strategy and reason |
 | `lot_performance` | one row per filled order: source, mode, cost, value now, and the return, benchmark return and excess return to date and at 5, 20, 60 and 250 trading days |
@@ -127,8 +129,8 @@ cost, and the profit in pounds and as a share of that cost.
 - **It credits who sold, not who bought.** `t2-k2` only sells, so its profit comes from shares that someone
   else chose.
 - A sell without the figure is counted as unknown, never as zero. Splits and transfers are left out.
-- An order filled in several goes is stored with only one of its fills, so its profit is counted in part.
-  The report says how many there are.
+- An order filled in several goes counts for all of its fills. If the ledger lacks some of them, the report
+  says how many sales are counted in part.
 
 ```bash
 sqlite3 var/ledger.db "SELECT source, sales, sold_gbp, profit_gbp, ROUND(profit_on_cost, 4), fees_gbp
