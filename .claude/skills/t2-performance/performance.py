@@ -152,11 +152,12 @@ def report(ledger: Path) -> str:
 
     index = INDEXES.get(benchmark, benchmark)
     fund = f"{benchmark}, a fund that tracks the {index} index" if index != benchmark else index
+    name = benchmark.split(".")[0]
     out = [
         f"Prices to {end:%-d %B %Y}. Index: the same money in {fund}, on the same days.",
         "",
-        "| Who bought | Buying since | Average time held | Buys | Return | Index "
-        f"| vs index ({benchmark.split('.')[0]}) | Per year, vs index | Buys that beat it |",
+        "| Who bought | Buying since | Average time held | Buys | Return "
+        f"| Index ({name}) | vs index ({name}) | Per year, vs index | Buys that beat it |",
         "|---|---|---|---|---|---|---|---|---|",
         *(row(label, members, end) for label, members in groups),
         "",
