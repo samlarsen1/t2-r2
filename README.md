@@ -110,6 +110,15 @@ sqlite3 var/ledger.db "SELECT source, side, lots, ROUND(return_to_date, 4),
                        FROM source_performance WHERE grouping = 'source'"
 ```
 
+**In Claude Code,** the `t2-performance` skill (`.claude/skills/t2-performance`) shows this as one table with
+commentary: who bought, since when, how long the money has been in on average, and the return against the
+index. It adds up your own purchases as "you", and compares them with each droid over the droid's own
+period. To use it outside this repository, link it from your own skills folder:
+
+```bash
+ln -s "$PWD/.claude/skills/t2-performance" ~/.claude/skills/t2-performance
+```
+
 **Simplifications:** the entry is the fill day's close, not the fill price; a sold lot still
 counts "as if held" in the buy summary, which compares decisions rather than realised profit;
 a stock's currency is inferred from its exchange suffix (`.L` GBP, none USD, `.AS` EUR and so on);
