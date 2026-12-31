@@ -1,5 +1,7 @@
 # T2-R2 — Trade Ledger
 
+<p align="center"><img src="docs/images/t2-r2.jpg" width="320" alt="t2-r2: a robot cube; it has a tape recorder on its side, and its screen shows a log"></p>
+
 Records every order and fill in the Trading212 account in one local SQLite file, and who placed
 each one: `t2-d2`, `t2-k2`, the operator, or an automatic investment such as a pie. Then it
 measures every fill against a shadow benchmark, so the droids, the operator's own trades and a
