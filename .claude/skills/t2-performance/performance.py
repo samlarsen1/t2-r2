@@ -22,7 +22,7 @@ YOU = ("manual", "automatic")
 SHORT_DAYS = 365  # a yearly rate means little before this
 MIN_LOTS = 30
 HORIZONS = (5, 20, 60, 250)
-# What the benchmark fund tracks, for the table. Any other is shown by its symbol.
+# What the benchmark fund tracks. Any other is shown by its symbol alone.
 INDEXES = {"VWRP.L": "FTSE All-World", "VWRL.L": "FTSE All-World"}
 
 
@@ -156,7 +156,7 @@ def report(ledger: Path) -> str:
         f"Prices to {end:%-d %B %Y}. Index: the same money in {fund}, on the same days.",
         "",
         "| Who bought | Buying since | Average time held | Buys | Return | Index "
-        f"| Ahead by ({index}) | Per year, vs index | Buys that beat it |",
+        f"| vs index ({benchmark.split('.')[0]}) | Per year, vs index | Buys that beat it |",
         "|---|---|---|---|---|---|---|---|---|",
         *(row(label, members, end) for label, members in groups),
         "",

@@ -23,7 +23,7 @@ ledger through `T2_APPS` or `~/.config/t2/deploy.conf`; `--ledger FILE` names an
 
 1. **One line first:** ahead of the index or behind, by how much, and over what period.
 2. **The table,** as printed. Leave out a column only if the user asks. If it is too wide for their screen,
-   keep who, since, average time held, return, index and ahead by. Keep the index's name in the "ahead by" heading.
+   keep who, since, average time held, return, index and "vs index". Keep the fund's name in that heading.
 3. **Commentary,** three to five short bullets in plain words:
    - **Compare like with like.** Rows cover different periods, so never rank a droid's total return against
      the operator's. Use the "you, since … started" row, or the per-year column where both have one.

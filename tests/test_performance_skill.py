@@ -61,7 +61,7 @@ def test_groups_the_operators_buys_and_compares_the_same_period(
     ])
     text = skill.report(ledger)
 
-    assert "| Ahead by (FTSE All-World) |" in text and "VWRP.L" in text
+    assert "| vs index (VWRP) |" in text and "FTSE All-World" in text
     you = _cells(text, "**You**")
     assert you[3:6] == ["3", "+6.8%", "+16.8%"]  # from the totals, not an average of the two
     assert _cells(text, "– bought by hand")[7] == "+15.6% vs +9.9%"
