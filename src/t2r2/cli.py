@@ -1,7 +1,8 @@
 """``t2r2``: the trade ledger droid.
 
     t2r2 ingest [--full] [--no-t212]   run reports + Trading212 order history -> ledger
-    t2r2 performance                   per-lot returns vs the shadow benchmark (no Trading212 call)
+    t2r2 performance                   per-lot returns vs the shadow benchmark, and the profit
+                                       made by selling (no Trading212 call)
     t2r2 export DIR                    each ledger table as CSV
     t2r2 sources                       orders per source (no Trading212 call)
 """
@@ -22,6 +23,7 @@ from .config import ConfigError, Settings, load_settings
 from .ingest import IngestResult, ingest_history, ingest_runs
 from .ledger import Ledger
 from .performance import PerformanceError, PerformanceResult, measure
+from .realised import summarise_sales
 from .t2contract import Exit, RunReport, Skipped, run_lock, t212_lock
 from .t212 import Trading212Error, Trading212Reader
 
@@ -114,10 +116,42 @@ def _print_summary(result: PerformanceResult) -> None:
         print(f"Unpriced: {', '.join(sorted(result.unpriced))}")
 
 
+def _print_realised(summary: list[dict[str, Any]]) -> None:
+    rows = [r for r in summary if r["grouping"] == "source"]
+    if not rows:
+        return
+    print("\nProfit made by selling, as Trading212 reports it: against the average price paid,"
+          " before fees.")
+    header = ("source", "sales", "sold £", "cost £", "profit £", "profit", "fees £")
+    widths = (10, 7, 11, 11, 11, 9, 9)
+
+    def show(cells: tuple[str, ...]) -> None:
+        print("".join(c.ljust(w) if i == 0 else c.rjust(w)
+                      for i, (c, w) in enumerate(zip(cells, widths, strict=True))))
+
+    def money(value: float | None, spec: str = ",.2f") -> str:
+        return "-" if value is None else format(value, spec)
+
+    show(header)
+    for row in rows:
+        show((row["source"], str(row["sales"]), money(row["sold_gbp"]), money(row["cost_gbp"]),
+              money(row["profit_gbp"], "+,.2f"), money(row["profit_on_cost"], "+.1%"),
+              money(row["fees_gbp"])))
+    [total] = [r for r in rows if r["source"] == "all"]
+    if total["unknown"]:
+        print(f"Not counted: {total['unknown']} sales with no profit figure from Trading212.")
+    if total["incomplete"]:
+        print(f"Counted in part: {total['incomplete']} sales filled in several goes, of which the"
+              " ledger holds only one.")
+
+
 def _performance(settings: Settings, report: RunReport) -> Exit:
     ledger = Ledger(settings.ledger_db)
     try:
         with run_lock(DROID):
+            # Needs no prices, so it is stored even if the comparison below fails
+            realised = summarise_sales(ledger.sales())
+            ledger.replace_realised(realised)
             orders, left_out = ledger.filled_orders()
             result = measure(orders, _price_store(settings), benchmark=settings.benchmark)
             result.skipped_orders += left_out
@@ -125,10 +159,14 @@ def _performance(settings: Settings, report: RunReport) -> Exit:
     except Skipped as exc:
         return report.finish(Exit.SKIPPED, exc.reason)
     except PerformanceError as exc:
-        return report.finish(Exit.FAILED, "performance failed", errors=[str(exc)])
+        _print_realised(realised)
+        return report.finish(Exit.FAILED, "performance failed", {"realised": realised},
+                             [str(exc)])
     _print_summary(result)
+    _print_realised(realised)
     errors = [f"{ticker}: {reason}" for ticker, reason in sorted(result.unpriced.items())]
-    return report.finish(Exit.OK, result.summary_text(), result.to_dict(), errors or None)
+    return report.finish(Exit.OK, result.summary_text(),
+                         {**result.to_dict(), "realised": realised}, errors or None)
 
 
 def main(argv: list[str] | None = None) -> int:

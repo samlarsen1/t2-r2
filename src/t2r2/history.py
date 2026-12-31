@@ -43,6 +43,8 @@ class OrderRow:
     filled_at: str | None
     raw: str
     fill_type: str | None = None  # TRADE for a real trade; None in the older flat shape
+    # Trading212's profit on a sell, in the account currency, before fees; None if it gave none
+    realised_profit: float | None = None
 
     @property
     def is_final(self) -> bool:
@@ -96,10 +98,12 @@ def parse_item(item: dict[str, Any]) -> OrderRow | None:
     fill_value = _num(impact.get("netValue", order.get("fillCost", order.get("filledValue"))))
     taxes = _taxes(impact.get("taxes", order.get("taxes")))
 
+    side = side.upper() if side else None
+
     return OrderRow(
         order_id=order_id,
         ticker=ticker,
-        side=side.upper() if side else None,
+        side=side,
         type=_str(order.get("type")),
         status=_str(order.get("status")),
         origin=_str(order.get("initiatedFrom", order.get("executor"))),
@@ -115,4 +119,5 @@ def parse_item(item: dict[str, Any]) -> OrderRow | None:
         filled_at=_str(fill.get("filledAt", order.get("dateExecuted"))),
         raw=json.dumps(item, sort_keys=True, separators=(",", ":")),
         fill_type=_str(fill.get("type")),
+        realised_profit=_num(impact.get("realisedProfitLoss")) if side == "SELL" else None,
     )

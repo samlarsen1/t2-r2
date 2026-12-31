@@ -13,12 +13,14 @@ from collections.abc import Iterable, Iterator
 from contextlib import closing, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from .history import AUTOMATIC_ORIGINS, TRADE_FILL_TYPE, OrderRow
 from .performance import HORIZONS, FilledOrder, PerformanceResult
+from .realised import Sale
 from .runs import RunOrder, RunRow
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 _TEXT = "TEXT"
 _LOT_TYPES = {"source": _TEXT, "side": _TEXT, "ticker": _TEXT, "symbol": _TEXT,
@@ -40,6 +42,10 @@ SUMMARY_COLUMNS = [
     "grouping", "source", "strategy", "side", "lots", "amount_gbp", "value_now_gbp",
     "bench_value_now_gbp", "return_to_date", "bench_return_to_date", "excess_to_date",
     "hit_rate", "xirr", "bench_xirr", *_SUMMARY_HORIZON_COLUMNS, "benchmark", "computed_at",
+]
+REALISED_COLUMNS = [
+    "grouping", "source", "strategy", "sales", "unknown", "incomplete", "sold_gbp", "cost_gbp",
+    "profit_gbp", "profit_on_cost", "fees_gbp", "computed_at",
 ]
 
 SCHEMA = """
@@ -81,6 +87,8 @@ CREATE TABLE IF NOT EXISTS orders (
     filled_at       TEXT,
     -- TRADE, or STOCK_SPLIT, FOP (shares transferred in) and so on; NULL in the older flat shape
     fill_type       TEXT,
+    -- Trading212's profit on a sell, before fees; NULL for a buy, or when it gave none
+    realised_profit REAL,
     -- t2-d2 | t2-k2 | manual | automatic | non-trade | unknown
     source          TEXT NOT NULL DEFAULT 'unknown',
     -- 1 when the source was guessed from the side, with no run report naming the order
@@ -98,6 +106,20 @@ CREATE TABLE IF NOT EXISTS lot_performance (
 );
 CREATE TABLE IF NOT EXISTS source_performance (
     {summary_columns}
+);
+CREATE TABLE IF NOT EXISTS realised_profit (
+    grouping       TEXT,
+    source         TEXT,
+    strategy       TEXT,
+    sales          INTEGER,
+    unknown        INTEGER,
+    incomplete     INTEGER,
+    sold_gbp       REAL,
+    cost_gbp       REAL,
+    profit_gbp     REAL,
+    profit_on_cost REAL,
+    fees_gbp       REAL,
+    computed_at    TEXT
 );
 CREATE TABLE IF NOT EXISTS meta (
     key   TEXT PRIMARY KEY,
@@ -135,17 +157,38 @@ UPDATE orders SET
     run_id = (SELECT run_id FROM run_orders r WHERE r.order_id = orders.order_id)
 """  # nosec B608 - built from a constant set, not from input
 
-EXPORT_TABLES = ("orders", "runs", "run_orders", "lot_performance", "source_performance")
+EXPORT_TABLES = ("orders", "runs", "run_orders", "lot_performance", "source_performance",
+                 "realised_profit")
+
+
+# Columns added to ``orders`` since the first schema, and how to fill them for older rows. The raw
+# item is kept with every order, so they can be re-parsed in place.
+_ADDED_COLUMNS = {
+    "fill_type": ("TEXT", "UPDATE orders SET fill_type = json_extract(raw, '$.fill.type')"),
+    "realised_profit": (
+        "REAL",
+        "UPDATE orders SET realised_profit ="
+        " json_extract(raw, '$.fill.walletImpact.realisedProfitLoss') WHERE side = 'SELL'",
+    ),
+}
 
 
 def _migrate(conn: sqlite3.Connection) -> None:
     """Bring a ledger from an older schema up to date. Safe to run on every connection."""
-    columns = {row[1] for row in conn.execute("PRAGMA table_info(orders)")}
-    if "fill_type" not in columns:
-        conn.execute("ALTER TABLE orders ADD COLUMN fill_type TEXT")
-        # The raw item is kept with every order, so older rows can be re-parsed in place
-        conn.execute("UPDATE orders SET fill_type = json_extract(raw, '$.fill.type')")
-        conn.commit()
+
+    def missing() -> list[str]:
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(orders)")}
+        return [name for name in _ADDED_COLUMNS if name not in columns]
+
+    if not missing():
+        return
+    # One transaction, so an interrupted upgrade can't leave a column added but never filled
+    conn.execute("BEGIN IMMEDIATE")
+    with conn:
+        for name in missing():  # asked again: another process may have upgraded it meanwhile
+            kind, fill = _ADDED_COLUMNS[name]
+            conn.execute(f"ALTER TABLE orders ADD COLUMN {name} {kind}")
+            conn.execute(fill)
 
 
 class Ledger:
@@ -243,8 +286,9 @@ class Ledger:
                     """
                     INSERT INTO orders (order_id, ticker, side, type, status, origin, quantity,
                         filled_quantity, limit_price, fill_price, fill_value, fx_rate, taxes,
-                        currency, created_at, filled_at, fill_type, raw, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        currency, created_at, filled_at, fill_type, realised_profit, raw,
+                        updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(order_id) DO UPDATE SET
                         ticker = excluded.ticker, side = excluded.side, type = excluded.type,
                         status = excluded.status, origin = excluded.origin,
@@ -253,12 +297,14 @@ class Ledger:
                         fill_value = excluded.fill_value, fx_rate = excluded.fx_rate,
                         taxes = excluded.taxes, currency = excluded.currency,
                         created_at = excluded.created_at, filled_at = excluded.filled_at,
-                        fill_type = excluded.fill_type, raw = excluded.raw,
+                        fill_type = excluded.fill_type,
+                        realised_profit = excluded.realised_profit, raw = excluded.raw,
                         updated_at = excluded.updated_at
                     """,
                     (o.order_id, o.ticker, o.side, o.type, o.status, o.origin, o.quantity,
                      o.filled_quantity, o.limit_price, o.fill_price, o.fill_value, o.fx_rate,
-                     o.taxes, o.currency, o.created_at, o.filled_at, o.fill_type, o.raw, now),
+                     o.taxes, o.currency, o.created_at, o.filled_at, o.fill_type,
+                     o.realised_profit, o.raw, now),
                 )
                 count += 1
         return count
@@ -305,6 +351,41 @@ class Ledger:
                 cost_gbp=float(value), fees_gbp=min(float(taxes), float(value)),
             ))
         return orders, left_out
+
+    def sales(self) -> list[Sale]:
+        """Every filled sell that was a trade, with Trading212's profit on it where it gave one."""
+        with self.connect() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT o.source, r.strategy, o.fill_value, COALESCE(o.taxes, 0), o.currency,
+                       o.realised_profit, o.filled_quantity,
+                       ABS(json_extract(o.raw, '$.order.filledQuantity'))
+                FROM orders o LEFT JOIN run_orders r ON r.order_id = o.order_id
+                WHERE o.status IN ('FILLED', 'PARTIALLY_FILLED') AND o.side = 'SELL'
+                  AND COALESCE(o.fill_type, '{TRADE_FILL_TYPE}') = '{TRADE_FILL_TYPE}'
+                ORDER BY o.filled_at, o.order_id
+                """  # nosec B608 - built from a constant, not from input
+            ).fetchall()
+        return [
+            Sale(
+                source=source, strategy=strategy,
+                net_gbp=value if currency in (None, "GBP") else None,
+                fees_gbp=float(taxes), profit_gbp=profit,
+                # The order's total against the one fill stored with it
+                is_complete=not (filled and total) or total - filled <= total * 1e-6,
+            )
+            for source, strategy, value, taxes, currency, profit, filled, total in rows
+        ]
+
+    def replace_realised(self, summary: list[dict[str, Any]]) -> None:
+        """Replace the realised profit table with ``summary``, in one transaction."""
+        now = datetime.now(UTC).isoformat()
+        with self.connect() as conn:
+            conn.execute("DELETE FROM realised_profit")
+            conn.executemany(
+                f"INSERT INTO realised_profit VALUES ({', '.join('?' * len(REALISED_COLUMNS))})",  # nosec B608
+                [[{**row, "computed_at": now}[c] for c in REALISED_COLUMNS] for row in summary],
+            )
 
     def replace_performance(self, result: PerformanceResult) -> None:
         """Replace both performance tables with ``result``, in one transaction."""
