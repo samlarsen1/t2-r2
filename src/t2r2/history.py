@@ -3,6 +3,8 @@
 Trading212 has returned two shapes over time: a flat order with ``executor``, ``fillPrice`` and
 ``dateExecuted``, and an ``{"order": ..., "fill": ...}`` pair with ``initiatedFrom``. Both are
 read, and the raw item is kept so new fields can be parsed later without fetching again.
+
+An order filled in several goes comes back as several items: the same order, a different fill each.
 """
 
 from __future__ import annotations
@@ -23,7 +25,7 @@ FINAL_STATUSES = frozenset({"FILLED", "CANCELLED", "REJECTED"})
 
 @dataclass(frozen=True)
 class OrderRow:
-    """One historical order and its fill, if it had one."""
+    """One history item: an order, and one of its fills if it had any."""
 
     order_id: int
     ticker: str
@@ -45,6 +47,7 @@ class OrderRow:
     fill_type: str | None = None  # TRADE for a real trade; None in the older flat shape
     # Trading212's profit on a sell, in the account currency, before fees; None if it gave none
     realised_profit: float | None = None
+    fill_id: int | None = None  # None without a fill, and in the older flat shape
 
     @property
     def is_final(self) -> bool:
@@ -87,6 +90,7 @@ def parse_item(item: dict[str, Any]) -> OrderRow | None:
     if not isinstance(order_id, int) or ticker is None:
         return None
 
+    fill_id = fill.get("id")
     quantity = _num(order.get("quantity", order.get("orderedQuantity")))
     side = _str(order.get("side"))
     if side is None and quantity is not None and quantity != 0:
@@ -120,4 +124,5 @@ def parse_item(item: dict[str, Any]) -> OrderRow | None:
         raw=json.dumps(item, sort_keys=True, separators=(",", ":")),
         fill_type=_str(fill.get("type")),
         realised_profit=_num(impact.get("realisedProfitLoss")) if side == "SELL" else None,
+        fill_id=fill_id if isinstance(fill_id, int) else None,
     )

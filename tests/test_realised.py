@@ -117,7 +117,7 @@ def test_an_older_ledger_is_filled_in_once_from_the_raw_items(tmp_path: Path) ->
                 "SELECT realised_profit FROM orders ORDER BY order_id").fetchall() == [
                 (20.0,), (None,)]
             assert conn.execute(
-                "SELECT value FROM meta WHERE key = 'schema_version'").fetchone() == ("4",)
+                "SELECT value FROM meta WHERE key = 'schema_version'").fetchone() == ("5",)
 
 
 def test_an_interrupted_upgrade_starts_again(tmp_path: Path) -> None:
