@@ -15,8 +15,8 @@ Yahoo's own closes are used throughout, so a stock quoted in pence needs no conv
 from Yahoo's ``GBP<CCY>=X`` pairs.
 
 Known simplifications: the entry is the fill day's close, not the fill price; a sold lot is
-still measured "as if held" in the buy summary, which compares decisions rather than realised
-profit; the currency of a stock is inferred from its exchange suffix.
+still measured "as if held" in the buy summary, which compares decisions (``realised.py`` has the
+profit made); the currency of a stock is inferred from its exchange suffix.
 """
 
 from __future__ import annotations

@@ -25,7 +25,7 @@ directory (`$T2_APPS`).
 .venv/bin/pre-commit run --all-files     # detect-secrets, ruff, bandit, semgrep, pip-audit, mypy --strict, pytest
 uv sync                                  # install/update deps (uv.lock)
 uv run t2r2 ingest [--full] [--no-t212]  # always writes a run report (var/runs)
-uv run t2r2 performance                 # per-lot returns vs the shadow benchmark (Yahoo, no Trading212)
+uv run t2r2 performance                 # per-lot returns vs the shadow benchmark, and profit made by selling (Yahoo, no Trading212)
 uv run t2r2 export DIR | sources
 ```
 
@@ -48,7 +48,7 @@ uv run t2r2 export DIR | sources
 - Tests mock Trading212 with `httpx.MockTransport` and prices with a fake `Prices`; they never
   touch the network.
 - **Prices come from `t2-core`'s price store**, pinned by git tag.
-  Performance is derived: `lot_performance` and `source_performance` are rebuilt in full each run.
+  Performance is derived: `lot_performance`, `source_performance` and `realised_profit` are rebuilt in full each run.
 - **Never write a full version in a file.** `VERSION` has the first two numbers. Raise it only for a
   feature or a breaking change. After the merge, `t2-hq` counts the last number from the release tags,
   then releases and deploys. Merging only documents, tests or repository settings releases nothing.

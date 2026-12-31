@@ -37,7 +37,8 @@ Trading212 order history ───┘                     source of truth
   (GET, read-only key)                                 │
                                                        ▼
 Yahoo prices (t2-core price store) ───────────► t2r2 performance
-                                                lot_performance, source_performance
+                                                lot_performance, source_performance,
+                                                realised_profit
 ```
 
 1. **Run reports.** Reads every report in `<apps>/t2-d2/var/runs` and `<apps>/t2-k2/var/runs`
@@ -73,10 +74,11 @@ so fields can be re-parsed later without fetching again.
 
 | Table | Holds |
 |---|---|
-| `orders` | every order: ticker, side, type, status, origin, quantities, limit and fill price, fill value and taxes in the account currency, times, `source`, `source_inferred`, `run_id` |
+| `orders` | every order: ticker, side, type, status, origin, quantities, limit and fill price, fill value and taxes in the account currency, Trading212's profit on a sell (`realised_profit`), times, `source`, `source_inferred`, `run_id` |
 | `runs` | one row per trading-droid run report |
 | `run_orders` | the orders each run report names, with strategy and reason |
 | `lot_performance` | one row per filled order: source, mode, cost, value now, and the return, benchmark return and excess return to date and at 5, 20, 60 and 250 trading days |
+| `realised_profit` | one row per source that sold (and per droid mode): number of sales, amount sold, what the shares cost, profit made, fees |
 | `source_performance` | one row per source and side (and per droid mode): amount, value now, return vs benchmark, hit rate, money-weighted return (XIRR), average excess return per horizon |
 
 ---
@@ -101,13 +103,36 @@ index fund (`T2R2_BENCHMARK`, `VWRP.L` by default) on the same day.
 
 It downloads prices through `t2-core`'s price store (`T2_PRICE_DB`) and never calls Trading212.
 A ticker Yahoo can't price is listed in the run report and left out; a benchmark it can't price
-fails the run. Both tables are rebuilt in full on every run.
+fails the comparison. The tables are rebuilt in full on every run.
 
 ```bash
 uv run t2r2 performance
 sqlite3 var/ledger.db "SELECT source, side, lots, ROUND(return_to_date, 4),
                        ROUND(bench_return_to_date, 4), ROUND(hit_rate, 2)
                        FROM source_performance WHERE grouping = 'source'"
+```
+
+### Profit made by selling
+
+The figures above treat every purchase as still held. `t2r2 performance` also shows what selling actually
+made, separately, for each source that placed a sale: the number of sales, the amount sold, what those shares
+cost, and the profit in pounds and as a share of that cost.
+
+- **The figure is Trading212's own,** `fill.walletImpact.realisedProfitLoss`, stored with each sell. A ledger
+  made before this was added fills it in from the raw items it already holds.
+- **What it covers.** Trading212 doesn't document it, so it was checked against sales rebuilt from their
+  purchases. It is in the account currency, measured against the average price paid, and includes currency
+  moves. It **leaves out fees and taxes** on both the purchase and the sale. The sales' own fees are shown
+  beside it.
+- **It credits who sold, not who bought.** `t2-k2` only sells, so its profit comes from shares that someone
+  else chose.
+- A sell without the figure is counted as unknown, never as zero. Splits and transfers are left out.
+- An order filled in several goes is stored with only one of its fills, so its profit is counted in part.
+  The report says how many there are.
+
+```bash
+sqlite3 var/ledger.db "SELECT source, sales, sold_gbp, profit_gbp, ROUND(profit_on_cost, 4), fees_gbp
+                       FROM realised_profit WHERE grouping = 'source'"
 ```
 
 **In Claude Code,** the `t2-performance` skill (`.claude/skills/t2-performance`) shows this as one table with
@@ -120,7 +145,7 @@ ln -s "$PWD/.claude/skills/t2-performance" ~/.claude/skills/t2-performance
 ```
 
 **Simplifications:** the entry is the fill day's close, not the fill price; a sold lot still
-counts "as if held" in the buy summary, which compares decisions rather than realised profit;
+counts "as if held" in the buy summary, which compares decisions (the profit made is shown separately);
 a stock's currency is inferred from its exchange suffix (`.L` GBP, none USD, `.AS` EUR and so on);
 an order whose fill value isn't in GBP is left out.
 
@@ -195,7 +220,7 @@ T2-R2 follows the T2 droid contract (t2-hq `CONTRACT.md`) for `ingest`:
 ## Planned
 
 - Google Sheets sink (optional, one-way, append-only) with a `sync_state` table.
-- Realised profit per source, matching sells to buys first in, first out.
+- Whose purchases made the profit on a sale, matching sells to buys first in, first out.
 
 ## License
 
